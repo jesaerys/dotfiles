@@ -18,3 +18,6 @@ Setups I don't use anymore.
 
 - [`wbd-v1`](./wbd-v1): Nix-based configuration for the 2021 16-inch M1 MacBook
   Pro I used at WBD from the end of 2025 to early/mid 2026.
+
+- [`wbd-v2`](./wbd-v2): Evolution `wbd-v1` I used at WBD through the rest of
+  2026.

@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+
+# TODO: is it possible to accomplish this same thing in nix instead of bash?
+# Would need a "bootstrap" nix function that can be invoked using something like
+# `nix run github:jesaerys/dotfiles#bootstrap -- <repo-url> <config-dir>`.
+# And not just by putting this same code in `writeShellApplication`, but
+# actually using the nix language primarily. I want a saner approach to error
+# handling and argument parsing.
+
+# Strict mode:
+set -o errexit
+set -o nounset
+set -o pipefail
+
+usage () {
+  cat <<EOF
+usage: bootstrap [options] <repo-url> <config-dir>
+EOF
+}
+
+help () {
+  cat <<EOF
+$(usage)
+
+Bootstrap a flake-based nix-darwin configuration from a remote repository:
+install nix, clone the given configuration repository, and then apply it while
+installing nix-darwin.
+
+Installation is semi-interactive and will require sudo privileges along the way.
+Installation is also idempotent: if any of the aforementioned steps have already
+been completed, they will be skipped.
+
+Options:
+  -h, --help        Show this help text and exit
+
+Arguments:
+  <repo-url>        The URL of the configuration repository to clone; this
+                    repository MUST be public and it MUST be a flake (i.e.,
+                    contain a top-level flake.nix file; see the nix-darwin docs
+                    for details about flake-based configurations)
+  <config-dir>      The directory to clone the configuration into
+EOF
+}
+
+main() {
+  local use_ansi_escape_codes
+  determine_ansi_escape_support
+  typeset -r use_ansi_escape_codes
+
+  local repo_url config_dir
+  parse_args "$@"
+  typeset -r repo_url config_dir
+
+  install_nix
+  load_nix_custom_conf
+  clone_config "$repo_url" "$config_dir"
+  apply_config "$config_dir"
+  link_home_config "$config_dir"
+  apply_home "$config_dir"
+  info "installation complete"
+}
+
+# Determine whether ansi escape codes are supported in this terminal (adapted
+# from the lix installer):
+determine_ansi_escape_support() {
+  use_ansi_escape_codes=false
+  if [ -t 2 ] && [ "${TERM+set}" = 'set' ]; then
+    case "$TERM" in
+    xterm* | rxvt* | urxvt* | linux* | vt*)
+      use_ansi_escape_codes=true
+      ;;
+    esac
+  fi
+}
+
+log() {
+  typeset -r level="$1"
+  typeset -r message="$2"
+  local prefix="${level}(bootstrap): "
+  if $use_ansi_escape_codes; then
+    prefix=$'\033[1m'"${prefix}"$'\033[0m'
+  fi
+  typeset -r prefix
+  printf '%s%s\n' "${prefix}" "${message}" >&2
+}
+
+info() {
+  log "info" "$1"
+}
+
+error() {
+  log "error" "$1"
+}
+
+parse_args() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help)
+        help
+        exit 0
+        ;;
+      -*)
+        error "unknown option '$1'"
+        usage >&2
+        exit 2
+        ;;
+      *)
+        break
+        ;;
+    esac
+  done
+
+  if [ "$#" -eq 0 ]; then
+    error "<repo-url> is required"
+    usage >&2
+    exit 2
+  fi
+
+  repo_url="$1"
+  shift
+
+  if [ "$#" -eq 0 ]; then
+    error "<config-dir> is required"
+    usage >&2
+    exit 2
+  fi
+
+  config_dir="$1"
+  shift
+
+  if [ "$#" -gt 0 ]; then
+    error "too many arguments"
+    usage >&2
+    exit 2
+  fi
+}
+
+# The purpose of this nix installation is to bootstrap nix-darwin. Once
+# nix-darwin is installed, it will manage nix itself. And if nix-darwin is
+# uninstalled, this initial installation will still exist.
+#
+# nix-darwin recommends using Lix (https://lix.systems/install/) over the
+# default nix installer. It supports flakes by default and also includes a
+# convenient uninstaller.
+install_nix() {
+  info "installing nix"
+  if ! command -v nix &> /dev/null; then
+    # This is the command from https://lix.systems/install/ with the addition of
+    # --no-confirm, which tells the installer to use the default options instead
+    # of prompting. (For more details about the Lix installer, run
+    # `curl ... | sh -s -- --help` and `curl ... | sh -s -- install --help`):
+    curl -sSf -L https://install.lix.systems/lix | sh -s -- install --no-confirm
+
+    # Bring nix into the current shell (this is the same line nix adds to shell
+    # startup files like /etc/bashrc and /etc/zshrc):
+    . '/nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh'
+  else
+    info "nix already installed; skipping"
+  fi
+}
+
+# Normally, ~/.config/nix/nix.custom.conf (settings that are secret or change
+# often, like `extra-access-tokens`) is read via an `!include` in the nix.conf
+# that home-manager generates. That nix.conf doesn't exist until the end of
+# bootstrap, so pass the settings to nix through NIX_CONFIG in the meantime.
+load_nix_custom_conf() {
+  typeset -r conf="${XDG_CONFIG_HOME:-$HOME/.config}/nix/nix.custom.conf"
+  if [[ -r "$conf" ]]; then
+    info "using settings from $conf"
+    NIX_CONFIG="$(cat "$conf")${NIX_CONFIG:+$'\n'"$NIX_CONFIG"}"
+    export NIX_CONFIG
+  else
+    info "$conf not found; continuing without it"
+  fi
+}
+
+clone_config() {
+  typeset -r repo_url="$1"
+  typeset -r config_dir="$2"
+  info "cloning the configuration to $config_dir"
+  if [[ ! -d "$config_dir" ]]; then
+    git clone "$repo_url" "$config_dir"
+  else
+    info "configuration already cloned; skipping"
+  fi
+}
+
+# Uses the nix-darwin version locked in the configuration's flake.lock for the
+# initial switch operation. After this, the nix-darwin tools will be available
+# locally.
+apply_config() {
+  typeset -r config_dir="$1"
+
+  # nix-darwin can fail if certain files in /etc already exist and recommends
+  # renaming them by adding .before-nix-darwin to the end. This section
+  # automates that. The pattern isn't entirely clear, but /etc/bashrc is
+  # apparently one such file. zsh startup files are handled, too, for good
+  # measure.
+  info "backing up startup files"
+  local original
+  for original in "/etc/bashrc" "/etc/zprofile" "/etc/zshenv" "/etc/zshrc"; do
+    typeset -r backup="${original}.before-nix-darwin"
+    if [[ -f "$original" && ! -e "$backup" ]]; then
+      sudo mv "$original" "$backup"
+      info "moved ${original} to ${backup}"
+    fi
+  done
+
+  info "applying the configuration"
+  # sudo resets the environment, so explicitly keep NIX_CONFIG (see
+  # load_nix_custom_conf):
+  sudo --preserve-env=NIX_CONFIG nix run --inputs-from "$config_dir" nix-darwin#darwin-rebuild -- \
+    switch --flake "$config_dir#main"
+}
+
+# Links the configuration into ~/.config/home-manager, which is where a bare
+# `home-manager switch` looks for a flake.
+link_home_config() {
+  typeset -r config_dir="$1"
+  typeset -r link="${XDG_CONFIG_HOME:-$HOME/.config}/home-manager"
+
+  info "linking $link to the configuration"
+  if [[ ! -e "$link" && ! -L "$link" ]]; then
+    mkdir -p "$(dirname "$link")"
+    ln -s "$(cd "$config_dir" && pwd)" "$link"
+  else
+    info "$link already exists; skipping"
+  fi
+}
+
+# Applies the standalone home-manager configuration. This is separate from the
+# nix-darwin system config (applied by apply_config) so that day-to-day home
+# changes can be applied with a plain `home-manager switch` — no sudo required.
+apply_home() {
+  typeset -r config_dir="$1"
+
+  info "applying the home-manager configuration"
+  # With no attribute, home-manager picks `homeConfigurations."$USER"`. Uses the
+  # home-manager version locked in the configuration's flake.lock; after this,
+  # home-manager will be available locally.
+  nix run --inputs-from "$config_dir" home-manager -- switch --flake "$config_dir"
+}
+
+main "$@"

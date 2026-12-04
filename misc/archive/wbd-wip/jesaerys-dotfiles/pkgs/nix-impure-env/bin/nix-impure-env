@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+set -o errexit
+set -o nounset
+set -o pipefail
+
+readonly usage="\
+usage: nix-impure-env [options]"
+
+readonly description="\
+Provide environment variables to the Nix builder in multi-user mode"
+
+readonly long_description="\
+Input text defining a set of environment variables is converted into a series of
+\`extra-impure-env\` settings. In multi-user mode, Nix makes the specified
+environment variables available to the builder when building fixed-output
+derivations, provided they are also listed in the derivation's \`impureEnvVars\`
+attribute.
+
+By default, input is read from standard input in \"dotenv\" format, i.e.,
+the input format used by the \`dotenvx\` command. At its simplest, this format
+contains environment variable definitions of the form \`NAME=value\`, one per
+line, although more advanced features like variable expansion and command
+substitution are also available; see \`dotenvx\` for details.
+
+The \`--file\` option is used to read from a file instead of from standard
+input, and the \`--json\` option indicates that the input is formatted as a flat
+JSON object of name/value pairs, e.g., \`{\"NAME\": \"value\"}\`.
+
+The input is converted into a series of \`extra-impure-env\` settings, one per
+variable, each on a separate line. These are printed to standard output by
+default. The \`--config\` option causes the settings to instead be written to a
+file, inside a managed block delimited by marker comments (see Managed Block
+below). Each invocation replaces the existing block entirely, so the block
+always reflects the most recent input."
+
+readonly options="\
+Options:
+  -h, --help            Show a brief help text and exit
+      --help-all        Show the complete help text and exit
+  -f, --file <path>     Read input from the given file instead of stdin
+  -j, --json            Treat the input as a flat JSON object
+  -c, --config <path>   Write the settings to the given Nix configuration file
+                        instead of stdout
+  -v, --verbose         Print informational messages to standard error"
+
+readonly details="\
+Managed block:
+  When writing to a configuration file, the settings are surrounded by marker
+  comments:
+
+    # BEGIN nix-impure-env: do not edit!
+    extra-impure-env = NAME1=value1
+    extra-impure-env = NAME2=value2
+    # END nix-impure-env
+
+  Only the lines between (and including) these markers are ever touched; the
+  rest of the file is left byte-for-byte intact. On each run the block is
+  replaced in place if present, or appended otherwise. Because Nix applies
+  \"later-wins\" semantics, it's up to the user to place the block where it
+  makes sense relative to their other settings.
+
+Caveats:
+  - The experimental feature \"configurable-impure-env\" MUST be enabled in
+    order for Nix to use the \`impure-env\` settings
+  - The user MUST be a trusted user, otherwise the Nix daemon won't pass the
+    environment variables to the builder
+  - \`impureEnvVars\` is ONLY available for fixed-output derivations
+  - This utility is ONLY relevant when Nix is installed in multi-user mode
+    (\`impure-env\` settings aren't needed in single-user mode)
+  - \`impure-env\` is an array setting, and Nix uses whitespace to separate the
+    values, so a value containing whitespace cannot be represented; such values
+    are skipped with a warning
+
+Background:
+  The Nix build environment is normally cleared for purity. However, fixed-
+  output derivations (those whose output hashes are known ahead of time) are
+  allowed to specify the \`impureEnvVars\` attribute, which lists the names of
+  environment variables that Nix should export to the builder. This feature is
+  useful for injecting things into the build environment, such as access tokens
+  for private repositories.
+
+  When Nix is installed in single-user mode, the environment variables listed in
+  \`impureEnvVars\` are exported directly from the user. But in multi-user mode,
+  which is recommended under most circumstances, they are instead exported from
+  the Nix daemon, so the user's environment is effectively walled off from the
+  builder. To address this, Nix provides the \`impure-env\` setting (part of the
+  experimental feature \"configurable-impure-env\"), allowing a user to
+  configure environment variables to send to the Nix daemon. Then, as long as
+  that user is trusted, the configured environment variables will be able to
+  participate in the \`impureEnvVars\` mechanism.
+  
+Examples:
+  Pass in ad-hoc variables, write to the user Nix configuration file:
+
+    printf \"NAME1=value1\nNAME2=value2\" | nix-impure-env -c ~/.config/nix/nix.conf
+
+  Get variables from the current environment:
+
+    export NAME1=value1 NAME2=value2
+    env | grep -E '^(NAME1|NAME2)=' | nix-impure-env -c ~/.config/nix/nix.conf
+
+  Get variables from a file:
+
+    printf \"NAME1=value1\nNAME2=value2\" >./.env
+    nix-impure-env -f ./.env -c ~/.config/nix/nix.conf
+
+  Use with NIX_CONFIG (output to stdout instead of a file):
+
+    NIX_CONFIG=\"\$(nix-impure-env -f ./.env)\" nix build
+
+  Pass in AWS credentials from AWS CLI:
+
+    aws configure export-credentials --format env | nix-impure-env
+
+  Pass in new AWS credentials generated by gimme-aws-creds:
+
+    gimme-aws-creds --output-format export 2>/dev/null | nix-impure-env
+
+  Interpret the input as JSON, write to stdout:
+
+    printf '{\"NAME1\":\"value1\",\"NAME2\":\"value2\"}' | nix-impure-env -j
+"
+
+readonly short_help="\
+$usage
+
+$description
+
+$options"
+
+readonly long_help="\
+$usage
+
+$description
+
+$long_description
+
+$options
+
+$details"
+
+# Set to "true" by --verbose to enable log_info output:
+verbose=false
+
+log_info() {
+  [[ "$verbose" = "true" ]] || return 0
+  printf '%s\n' "$*" >&2
+}
+
+log_warn() {
+  printf 'Warning: %s\n' "$*" >&2
+}
+
+log_error() {
+  printf 'Error: %s\n' "$*" >&2
+}
+
+readonly block_start="# BEGIN nix-impure-env: do not edit!"
+readonly block_end="# END nix-impure-env"
+
+printf -v trust_message '%s' \
+  "Make sure you're a trusted user in Nix so that your environment " \
+  "variables can be passed to the Nix builder."
+readonly trust_message
+
+printf -v feature_message '%s' \
+  "Make sure the experimental feature \"configurable-impure-env\" is " \
+  "enabled in Nix."
+readonly feature_message
+
+check_prerequisites() {
+  log_info "Getting current Nix configuration"
+  local nix_config
+  nix_config="$(nix config show 2>/dev/null)" || {
+    log_warn "Could not check the Nix configuration (the \`nix-command\`" \
+             "feature is not enabled). $trust_message $feature_message"
+    return
+  }
+  readonly nix_config
+
+  check_trusted_user "$nix_config"
+  check_configurable_impure_env "$nix_config"
+}
+
+check_trusted_user() {
+  log_info "Checking if user is trusted"
+  local -r nix_config="$1"
+
+  local -r trusted_users="$( \
+    echo "$nix_config" \
+    | grep "trusted-users = " \
+    | cut -d= -f2
+  )"
+  local -r current_user="$(whoami)"
+  local -r current_groups="$(groups)"
+
+  local user
+  for user in $trusted_users; do
+    if [[ "${user:0:1}" = "@" ]]; then  # Group names start with "@":
+      local -r group="${user:1}"
+      local current_group
+      for current_group in $current_groups; do
+        [[ "$current_group" = "$group" ]] && return
+      done
+    fi
+    [[ "$user" = "$current_user" ]] && return
+  done
+  log_warn "You do not seem to be a trusted user in Nix. $trust_message"
+}
+
+check_configurable_impure_env() {
+  log_info "Checking if configurable-impure-env feature is enabled"
+  local -r nix_config="$1"
+
+  local -r experimental_features="$( \
+    echo "$nix_config" \
+    | grep "experimental-features = " \
+    | cut -d= -f2
+  )"
+  local feature
+  for feature in $experimental_features; do
+    [[ "$feature" = "configurable-impure-env" ]] && return
+  done
+  log_warn "\`impure-env\` settings are currently ignored. $feature_message"
+}
+
+read_input_as_json() {
+  local -r file="$1"
+  local -r is_json="$2"
+
+  if [[ "$is_json" = "true" ]]; then
+    log_info "Reading input as JSON"
+    # Read the input once (from the file or stdin), then validate that it's a
+    # JSON object and pass it through:
+    local json
+    [[ -n "$file" ]] && json="$(cat "$file")" || json="$(cat)"
+    jq -e 'if type == "object" then . else error("not an object") end' \
+      <<<"$json" >/dev/null 2>&1 || {
+      log_error "Input is not a valid flat JSON object"
+      exit 1
+    }
+    printf '%s' "$json"
+    return
+  fi
+
+  # Input is in "dotenv" format. dotenvx can't read from stdin, and passing the
+  # input via its --env option would expose secrets in the process's argv. stdin
+  # is therefore buffered to a private temp file:
+  log_info "Reading input as dotenv"
+  local input_file="$file"
+  local tmp=""
+  if [[ -z "$input_file" ]]; then
+    tmp="$(mktemp)"
+    chmod 600 "$tmp"
+    # shellcheck disable=SC2064  # Expand $tmp now, into the trap:
+    trap "rm -f '$tmp'" RETURN
+    cat >"$tmp"
+    input_file="$tmp"
+  fi
+
+  dotenvx get --env-file "$input_file" --ignore MISSING_ENV_FILE --format json
+}
+
+json_to_settings() {
+  # Read JSON data from stdin:
+  local -r json="$(cat)"
+
+  # Warn about values containing whitespace, which the array setting can't hold:
+  log_info "Checking for values containing whitespace"
+  local bad
+  bad="$(jq -r 'to_entries[] | select(.value | tostring | test("\\s")) | .key' <<<"$json")"
+  if [[ -n "$bad" ]]; then
+    local name
+    while IFS= read -r name; do
+      log_warn "Skipping \`$name\`: its value contains whitespace, which" \
+               "\`extra-impure-env\` cannot represent."
+    done <<<"$bad"
+  fi
+
+  # Convert to extra-impure-env settings, skipping any values that contain
+  # whitespace:
+  log_info "Building extra-impure-env settings"
+  jq -r '
+    to_entries[]
+    | select(.value | tostring | test("\\s") | not)
+    | "extra-impure-env = \(.key)=\(.value)"
+  ' <<<"$json"
+}
+
+# Replace the managed block in the given file with the given body (or append it
+# if absent). The body may be empty, in which case only the markers are written.
+write_managed_block() {
+  local -r config_file="$1"
+  local -r body="$2"
+
+  # Find the line numbers of the block markers. A valid file has either no
+  # markers (we append a block) or exactly one correctly-ordered BEGIN/END pair
+  # (we replace it). Anything else is considered malformed (e.g., a missing
+  # marker, more than one block, END before BEGIN).
+  local -a starts ends
+  mapfile -t starts < <(grep -nxF "$block_start" "$config_file" | cut -d: -f1)
+  mapfile -t ends < <(grep -nxF "$block_end" "$config_file" | cut -d: -f1)
+
+  local -r tmp="${config_file}.tmp.$$"
+  # shellcheck disable=SC2064  # Expand $tmp now, into the trap:
+  trap "rm -f '$tmp'" RETURN
+
+  if (( ${#starts[@]} == 0 && ${#ends[@]} == 0 )); then
+    # No block yet, so append one, ensuring the file ends with a newline first:
+    log_info "Appending to ${config_file}"
+    cp "$config_file" "$tmp"
+    if [[ -s "$tmp" && -n "$(tail -c1 "$tmp")" ]]; then
+      echo >>"$tmp"  # The file doesn't end with a newline, so add one
+    fi
+    {
+      echo "$block_start"
+      [[ -n "$body" ]] && echo "$body"
+      echo "$block_end"
+    } >>"$tmp"
+    mv "$tmp" "$config_file"
+
+  elif (( ${#starts[@]} == 1 && ${#ends[@]} == 1 && starts[0] < ends[0] )); then
+    # Exactly one well-ordered block, so replace lines starts[0]..ends[0]:
+    log_info "Updating ${config_file}"
+    {
+      # Guard the leading `head`: `head -n 0` is an error on BSD/macOS, so skip
+      # it when the block starts on line 1 (nothing precedes it).
+      (( starts[0] > 1 )) && head -n "$(( starts[0] - 1 ))" "$config_file"
+      echo "$block_start"
+      [[ -n "$body" ]] && echo "$body"
+      echo "$block_end"
+      tail -n "+$(( ends[0] + 1 ))" "$config_file"
+    } >"$tmp"
+    mv "$tmp" "$config_file"
+
+  else
+    log_error "The managed block in ${config_file} is malformed. Expected" \
+              "either no markers or exactly one correctly-ordered" \
+              "BEGIN/END pair. Please fix or remove the markers and try again."
+    exit 1
+  fi
+}
+
+main() {
+  eval "$(docopts -A args -h "$short_help" : "$@")"
+  readonly args
+
+  if [[ "${args[--help-all]}" = "true" ]]; then
+    echo "$long_help"
+    exit 0
+  fi
+
+  local -r input_file="${args[--file]}"
+  local -r is_json="${args[--json]}"
+  local -r config_file="${args[--config]}"
+
+  verbose="${args[--verbose]}"
+  readonly verbose
+
+  check_prerequisites
+
+  local settings
+  settings="$(read_input_as_json "$input_file" "$is_json" | json_to_settings)"
+  readonly settings
+
+  if [[ -z "$config_file" ]]; then
+    # Print to stdout:
+    [[ -n "$settings" ]] && echo "$settings"
+  else
+    # Write to file:
+    mkdir -p "$(dirname "$config_file")"
+    touch "$config_file"
+    write_managed_block "$config_file" "$settings"
+  fi
+}
+
+main "$@"

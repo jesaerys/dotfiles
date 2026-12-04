@@ -21,3 +21,6 @@ Setups I don't use anymore.
 
 - [`wbd-v2`](./wbd-v2): Evolution `wbd-v1` I used at WBD through the rest of
   2026.
+
+- [`wbd-wip`](./wbd-wip): Unfinished evolution of `wbd-v2` that I was moving
+  towards before I left WBD.

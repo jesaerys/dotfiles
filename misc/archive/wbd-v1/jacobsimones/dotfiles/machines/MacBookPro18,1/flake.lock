@@ -1,0 +1,136 @@
+{
+  "nodes": {
+    "flake-utils": {
+      "inputs": {
+        "systems": "systems"
+      },
+      "locked": {
+        "lastModified": 1731533236,
+        "narHash": "sha256-l0KFg5HjrsfsO/JpG+r7fRrqm12kzFHyUHqHCVpMMbI=",
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "rev": "11707dc2f618dd54ca8739b309ec4fc024de578b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "numtide",
+        "repo": "flake-utils",
+        "type": "github"
+      }
+    },
+    "git-as": {
+      "inputs": {
+        "flake-utils": "flake-utils",
+        "nixpkgs": [
+          "home-common",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1780700948,
+        "narHash": "sha256-dNqROgwecpr409ake+2fEL0mnbGVjo4e+ieWaaNyj2g=",
+        "path": "/Users/jsimones/github.com/jesaerys/dotfiles/pkgs/git-as",
+        "type": "path"
+      },
+      "original": {
+        "path": "/Users/jsimones/github.com/jesaerys/dotfiles/pkgs/git-as",
+        "type": "path"
+      }
+    },
+    "home-common": {
+      "inputs": {
+        "git-as": "git-as",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1781096252,
+        "narHash": "sha256-/N0pDE5Acjo0/8/FSEDJAs1C94qeOT0f/t26Y+hKyAg=",
+        "path": "/Users/jsimones/github.com/jesaerys/dotfiles/home-common",
+        "type": "path"
+      },
+      "original": {
+        "path": "/Users/jsimones/github.com/jesaerys/dotfiles/home-common",
+        "type": "path"
+      }
+    },
+    "home-manager": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1779969295,
+        "narHash": "sha256-HwIJ3tOcwSMiV75L7KqJXciXR9UfT+d7rwOZMX7cTnA=",
+        "owner": "nix-community",
+        "repo": "home-manager",
+        "rev": "61e2c9659324181e0f0ed911958c536333b1d4f6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-community",
+        "repo": "home-manager",
+        "type": "github"
+      }
+    },
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1779560665,
+        "narHash": "sha256-tpyBcxPpcQb8ukyNF7DoCwfSY3VPsxHoYwj00Cayv5o=",
+        "owner": "nixos",
+        "repo": "nixpkgs",
+        "rev": "64c08a7ca051951c8eae34e3e3cb1e202fe36786",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nixos",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs-gimme-aws-creds-fix": {
+      "locked": {
+        "lastModified": 1773939189,
+        "narHash": "sha256-H2VtK6HMdaRC3En917lyrsPQXuCsDuO3nzPpKaSSQIk=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "845273271a2d0983e748e57afa8b39bf9482fca6",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "pull/494062/head",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "home-common": "home-common",
+        "home-manager": "home-manager",
+        "nixpkgs": "nixpkgs",
+        "nixpkgs-gimme-aws-creds-fix": "nixpkgs-gimme-aws-creds-fix"
+      }
+    },
+    "systems": {
+      "locked": {
+        "lastModified": 1681028828,
+        "narHash": "sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768=",
+        "owner": "nix-systems",
+        "repo": "default",
+        "rev": "da67096a3b9bf56a91d16901293e51ba5b49a27e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-systems",
+        "repo": "default",
+        "type": "github"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}
